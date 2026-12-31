@@ -32,7 +32,7 @@ export default function Page() {
 
   return (
     <main
-      className="flex min-h-screen min-h-dvh flex-col items-center bg-emerald-950 bg-cover bg-center px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-[max(6svh,env(safe-area-inset-top))] text-center text-white"
+      className="orchard-welcome flex flex-col items-center bg-emerald-950 bg-cover bg-center px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-[max(6svh,env(safe-area-inset-top))] text-center text-white"
       style={{
         backgroundImage:
           "linear-gradient(180deg,rgba(4,29,29,.84),rgba(4,29,29,.62) 21%,rgba(4,29,29,.10) 38%,rgba(3,29,22,.76) 61%,#032018 100%),url(/video-frame-0.jpg)",
@@ -44,7 +44,7 @@ export default function Page() {
         </h1>
         <p role="status" className="mt-2 text-base font-medium">Voice games are currently unavailable.</p>
       </header>
-      <div className="min-h-16 flex-1" aria-hidden="true" />
+      <div className="orchard-spacer min-h-16 flex-1" aria-hidden="true" />
       <section aria-labelledby="puzzle" className="max-w-md pb-[4svh]">
         <p className="text-xs font-bold uppercase tracking-[.2em] text-emerald-200">Free daily puzzle</p>
         <h2 id="puzzle" className="mt-1 text-4xl font-bold tracking-tight sm:text-5xl">Fruit Flight</h2>
