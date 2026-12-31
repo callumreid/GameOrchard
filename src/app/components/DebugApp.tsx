@@ -151,9 +151,6 @@ function DebugApp() {
       try {
         resumeOutputAudio();
       } catch (_) {}
-      try {
-        mute(false);
-      } catch (_) {}
       // Optionally resume local recording if remote stream exists
       try {
         if (el && el.srcObject) {
@@ -322,7 +319,8 @@ function DebugApp() {
     sendEvent({
       type: "session.update",
       session: {
-        turn_detection: turnDetection,
+        type: "realtime",
+        audio: { input: { turn_detection: turnDetection } },
       },
     });
 

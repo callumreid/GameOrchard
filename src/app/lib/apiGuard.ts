@@ -4,18 +4,28 @@ import { NextRequest } from "next/server";
 const ALLOWED_ORIGINS = new Set([
   "https://gameorchard.beer",
   "https://www.gameorchard.beer",
-  "http://localhost:3000",
-  "http://127.0.0.1:3000",
 ]);
+
+export function isAllowedRequest(req: NextRequest): boolean {
+  const origin = req.headers.get("origin");
+  // Browsers omit Origin for same-origin GETs. Do not mint a session for
+  // a foreign site's embedded GET or a cross-origin form POST.
+  if (!origin) return req.headers.get("sec-fetch-site") !== "cross-site";
+  if (ALLOWED_ORIGINS.has(origin)) return true;
+  // Next can normalize 127.0.0.1 to localhost and omit the custom server port.
+  const host = req.headers.get("host");
+  if (!host) return origin === req.nextUrl.origin;
+  const protocol = process.env.VERCEL ? "https:" : req.nextUrl.protocol;
+  return origin === protocol + "//" + host;
+}
 
 export function corsHeadersFor(req: NextRequest): Record<string, string> {
   const origin = req.headers.get("origin");
-  // Same-origin requests send no Origin header on GET; allow those.
-  const allowed = origin && ALLOWED_ORIGINS.has(origin) ? origin : "";
   return {
-    ...(allowed ? { "Access-Control-Allow-Origin": allowed } : {}),
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    ...(origin && isAllowedRequest(req) ? { "Access-Control-Allow-Origin": origin } : {}),
+    "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
+    "Cache-Control": "private, no-store",
     Vary: "Origin",
   };
 }
@@ -31,6 +41,7 @@ export function rateLimit(
   key: string,
   max: number,
   windowMs: number,
+  mode: "take" | "peek" = "take",
 ): { ok: boolean; retryAfterSec: number } {
   const ip =
     req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
@@ -38,18 +49,18 @@ export function rateLimit(
   const now = Date.now();
   const bucket = buckets.get(bucketKey);
 
-  if (!bucket || now > bucket.resetAt) {
-    buckets.set(bucketKey, { count: 1, resetAt: now + windowMs });
+  if (!bucket || now >= bucket.resetAt) {
+    if (mode === "take") buckets.set(bucketKey, { count: 1, resetAt: now + windowMs });
     return { ok: true, retryAfterSec: 0 };
   }
 
-  bucket.count++;
-  if (bucket.count > max) {
+  if (bucket.count >= max) {
     return {
       ok: false,
       retryAfterSec: Math.ceil((bucket.resetAt - now) / 1000),
     };
   }
+  if (mode === "take") bucket.count++;
   return { ok: true, retryAfterSec: 0 };
 }
 

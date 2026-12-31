@@ -18,6 +18,10 @@ export const EventProvider: FC<PropsWithChildren> = ({ children }) => {
   const [loggedEvents, setLoggedEvents] = useState<LoggedEvent[]>([]);
 
   function addLoggedEvent(direction: "client" | "server", eventName: string, eventData: Record<string, any>) {
+    // The regular player never opens the developer event panel. Avoid
+    // retaining a second unbounded copy of transport and history data.
+    if (process.env.NODE_ENV === "production" ||
+        new URLSearchParams(window.location.search).get("debug") !== "1") return;
     const id = eventData.event_id || uuidv4();
     setLoggedEvents((prev) => [
       ...prev,

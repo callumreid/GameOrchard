@@ -23,8 +23,8 @@ export function useHandleSessionHistory() {
     return content
       .map((c) => {
         if (!c || typeof c !== "object") return "";
-        if (c.type === "input_text") return c.text ?? "";
-        if (c.type === "audio") return c.transcript ?? "";
+        if (c.type === "input_text" || c.type === "output_text" || c.type === "text") return c.text ?? "";
+        if (c.type === "audio" || c.type === "output_audio" || c.type === "input_audio") return c.transcript ?? "";
         return "";
       })
       .filter(Boolean)
@@ -41,7 +41,6 @@ export function useHandleSessionHistory() {
       try {
         return JSON.parse(val);
       } catch {
-        console.warn('Failed to parse JSON:', val);
         return val;
       }
     }
@@ -69,7 +68,7 @@ export function useHandleSessionHistory() {
 
   function handleAgentToolStart(details: any, _agent: any, functionCall: any) {
     const lastFunctionCall = extractFunctionCallByName(functionCall.name, details?.context?.history);
-    const function_name = lastFunctionCall?.name;
+    const function_name = functionCall.name ?? lastFunctionCall?.name;
     const function_args = lastFunctionCall?.arguments;
 
     addTranscriptBreadcrumb(
@@ -80,13 +79,12 @@ export function useHandleSessionHistory() {
   function handleAgentToolEnd(details: any, _agent: any, _functionCall: any, result: any) {
     const lastFunctionCall = extractFunctionCallByName(_functionCall.name, details?.context?.history);
     addTranscriptBreadcrumb(
-      `function call result: ${lastFunctionCall?.name}`,
+      `function call result: ${_functionCall.name ?? lastFunctionCall?.name}`,
       maybeParseJson(result)
     );
   }
 
   function handleHistoryAdded(item: any) {
-    console.log("[handleHistoryAdded] ", item);
     if (!item || item.type !== 'message') return;
 
     const { itemId, role, content = [] } = item;
@@ -111,7 +109,6 @@ export function useHandleSessionHistory() {
   }
 
   function handleHistoryUpdated(items: any[]) {
-    console.log("[handleHistoryUpdated] ", items);
     items.forEach((item: any) => {
       if (!item || item.type !== 'message') return;
 
@@ -161,7 +158,6 @@ export function useHandleSessionHistory() {
   }
 
   function handleGuardrailTripped(details: any, _agent: any, guardrail: any) {
-    console.log("[guardrail tripped]", details, _agent, guardrail);
     const moderation = extractModeration(guardrail.result.output.outputInfo);
     logServerEvent({ type: 'guardrail_tripped', payload: moderation });
 

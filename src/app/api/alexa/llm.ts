@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { voiceProjectEnabled } from "../../lib/voiceBudget";
 import {
   buildGameInstruction,
   type GameKey,
@@ -28,32 +29,36 @@ Output rules:
 const LLM_TIMEOUT_MS = 6000;
 
 function client(): OpenAI {
-  return new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  return new OpenAI({ apiKey: process.env.OPENAI_API_KEY, maxRetries: 0 });
 }
 
-const MODEL_CHAIN = [
+const MODEL_CHAIN = new Set([
   process.env.ALEXA_OPENAI_MODEL || "gpt-5.4-mini",
-  "gpt-4o-mini",
-];
+  "gpt-6-luna",
+]);
 
 async function chatJSON(
   system: string,
   user: string
 ): Promise<Record<string, unknown> | null> {
+  // Alexa is separate from web voice. Preserve the existing local scenario
+  // and judge fallbacks when no reviewed spend is configured for this skill.
+  if (!voiceProjectEnabled() || process.env.HOUSEBOAT_ALEXA_TEXT_PROJECT !== "gameorchard" ||
+      !process.env.ALEXA_SKILL_ID || !process.env.OPENAI_API_KEY) return null;
+  const deadline = Date.now() + LLM_TIMEOUT_MS;
   for (const model of MODEL_CHAIN) {
+    const remaining = deadline - Date.now();
+    if (remaining < 200) break;
     try {
-      const call = client().chat.completions.create({
+      const res = await client().chat.completions.create({
+        ...(model === "gpt-6-luna" ? { reasoning_effort: "none" as const } : {}),
         model,
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: system },
           { role: "user", content: user },
         ],
-      });
-      const timeout = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("llm-timeout")), LLM_TIMEOUT_MS)
-      );
-      const res = await Promise.race([call, timeout]);
+      }, { timeout: remaining });
       const text = res.choices?.[0]?.message?.content;
       if (!text) continue;
       return JSON.parse(text) as Record<string, unknown>;

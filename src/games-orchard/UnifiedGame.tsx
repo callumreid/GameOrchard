@@ -81,7 +81,7 @@ function ConversationPane({
 
   return (
     <div
-      className="bg-gray-50 rounded-lg p-2 sm:p-4 mb-2 min-h-[220px] flex flex-col justify-center"
+      className="bg-gray-50 rounded-lg p-2 sm:p-4 mb-2 min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]"
       style={{
         backgroundColor: userColor ? `${userColor}20` : undefined,
         borderColor: userColor ? userColor : undefined,
@@ -92,7 +92,7 @@ function ConversationPane({
           <div className="flex justify-start gap-1">
             <div
               ref={hostScrollRef}
-              className="bg-gray-100 border-2 border-gray-300 rounded-2xl rounded-bl-none p-4 max-w-lg text-black max-h-60 overflow-y-auto"
+              className="bg-gray-100 border-2 border-gray-300 rounded-2xl rounded-bl-none p-3 sm:p-4 max-w-lg text-black max-h-[min(15rem,25dvh)] overflow-y-auto"
             >
               <div className="text-xs sm:text-sm text-gray-800 font-semibold">
                 {hostLabel}:
@@ -109,7 +109,7 @@ function ConversationPane({
         <div className="mb-2">
           <div className="flex justify-end gap-1">
             <div
-              className="rounded-2xl rounded-br-none p-2 sm:p-4 max-w-lg text-black border-2"
+              className="rounded-2xl rounded-br-none p-2 sm:p-4 max-w-lg text-black border-2 max-h-[min(10rem,18dvh)] overflow-y-auto"
               style={{
                 backgroundColor: userColor ? `${userColor}20` : undefined,
                 borderColor: userColor ? userColor : undefined,
@@ -168,7 +168,8 @@ function UnifiedRuntime({
   } = useGameSession();
   const [isPTTUserSpeaking, setIsPTTUserSpeaking] = useState(false);
   const [isPTTDisabled, setIsPTTDisabled] = useState(false);
-  const pttStartTimeRef = useRef<number>(0);
+  const held = useRef<{ owner: string } | null>(null);
+  const [micIssue, setMicIssue] = useState("");
 
   const { startGame } = useGameAgent({
     gameType,
@@ -183,10 +184,11 @@ function UnifiedRuntime({
     },
     onGameFinish: (result: GameFinishResult) => {
       // Ensure local speaking state is off and stop PTT if stuck
-      if (isPTTUserSpeaking) {
+      if (held.current) {
+        held.current = null;
         setIsPTTUserSpeaking(false);
         try {
-          pushToTalkStop().catch(() => {});
+          pushToTalkStop(false).catch(() => {});
         } catch (_) {}
       }
       // Disable PTT button to prevent further input until next round
@@ -205,37 +207,59 @@ function UnifiedRuntime({
     return () => clearTimeout(t);
   }, [startGame]);
 
-  const handleTalkButtonDown = useCallback(async () => {
+  const handleTalkButtonDown = useCallback(async (owner: string) => {
     if (sessionStatus !== "CONNECTED" || !isWebRTCReady) return;
     if (isPTTDisabled) return;
     // Disable if BaseGame cooldown has not resumed
     if (controls.resumeAllowed === false) return;
-    if (isPTTUserSpeaking) return;
-    interrupt();
-    pttStartTimeRef.current = Date.now();
-    setIsPTTUserSpeaking(true);
-    await pushToTalkStart();
+    if (held.current) return;
+    const press = { owner };
+    held.current = press;
+    setMicIssue("");
+    try {
+      interrupt();
+      setIsPTTUserSpeaking(true);
+      if (await pushToTalkStart()) return;
+    } catch { /* A closing peer can interrupt a press. */ }
+    if (held.current === press) {
+      held.current = null;
+      setIsPTTUserSpeaking(false);
+      setMicIssue("Check microphone access, then hold to try again.");
+    }
   }, [
     sessionStatus,
     isWebRTCReady,
     isPTTDisabled,
     controls.resumeAllowed,
-    isPTTUserSpeaking,
     interrupt,
     pushToTalkStart,
   ]);
 
-  const handleTalkButtonUp = useCallback(async () => {
-    if (sessionStatus !== "CONNECTED" || !isPTTUserSpeaking) return;
+  const handleTalkButtonUp = useCallback(async (owner: string) => {
+    if (held.current?.owner !== owner) return;
+    held.current = null;
     setIsPTTUserSpeaking(false);
-    await pushToTalkStop();
-  }, [sessionStatus, isPTTUserSpeaking, pushToTalkStop]);
+    try { await pushToTalkStop(); }
+    catch { setMicIssue("Connection interrupted. Check the host’s reply before trying again."); }
+  }, [pushToTalkStop]);
+
+  const cancelTalk = useCallback(() => {
+    if (!held.current) return;
+    held.current = null;
+    setIsPTTUserSpeaking(false);
+    void pushToTalkStop(false).catch(() => {});
+  }, [pushToTalkStop]);
+
+  useEffect(() => {
+    window.addEventListener("blur", cancelTalk);
+    return () => window.removeEventListener("blur", cancelTalk);
+  }, [cancelTalk]);
 
   return (
     <div
-      className={`h-full flex flex-col justify-center items-center bg-gradient-to-br ${backgroundGradient}`}
+      className={`h-full w-full min-h-0 flex flex-col justify-center items-center bg-gradient-to-br ${backgroundGradient}`}
     >
-      <div className="bg-white rounded-lg shadow-lg p-2 sm:p-4 max-w-5xl w-full">
+      <div className="bg-white rounded-lg shadow-lg p-2 sm:p-4 max-w-5xl w-full flex flex-col h-[min(100%,32rem)] min-h-0">
         <div className="flex justify-between items-center mb-2 sm:mb-4">
           <div>
             <h2 className="text-lg sm:text-2xl font-bold text-gray-800">
@@ -248,7 +272,7 @@ function UnifiedRuntime({
             )}
           </div>
           <div className="text-xs sm:text-lg font-semibold text-gray-800 p-3 bg-gray-100 rounded-lg">
-            Time: {controls.gameState?.timeRemaining || estimatedDuration}s
+            Time: {controls.gameState?.timeRemaining ?? estimatedDuration}s
           </div>
         </div>
 
@@ -260,15 +284,36 @@ function UnifiedRuntime({
           userHintBubbleText={userHintBubbleText}
           userColor={controls.userColor}
         />
+        {micIssue && <p className="text-sm text-gray-800 text-center" role="status">{micIssue}</p>}
         {sessionStatus === "CONNECTED" && isWebRTCReady && (
           <button
-            onMouseDown={handleTalkButtonDown}
-            onMouseUp={handleTalkButtonUp}
-            onMouseLeave={handleTalkButtonUp}
-            onTouchStart={handleTalkButtonDown}
-            onTouchEnd={handleTalkButtonUp}
+            type="button"
+            aria-pressed={isPTTUserSpeaking}
+            style={{ touchAction: "none" }}
+            onPointerDown={(event) => {
+              if (!event.isPrimary || event.button !== 0) return;
+              try { event.currentTarget.setPointerCapture?.(event.pointerId); }
+              catch { return; }
+              void handleTalkButtonDown("pointer-" + event.pointerId);
+            }}
+            onPointerUp={event => void handleTalkButtonUp("pointer-" + event.pointerId)}
+            onPointerCancel={event => {
+              if (held.current?.owner === "pointer-" + event.pointerId) cancelTalk();
+            }}
+            onLostPointerCapture={event => {
+              if (held.current?.owner === "pointer-" + event.pointerId) cancelTalk();
+            }}
+            onBlur={cancelTalk}
+            onKeyDown={(event) => {
+              if (event.key !== " " && event.key !== "Enter") return;
+              event.preventDefault();
+              if (!event.repeat) void handleTalkButtonDown(event.key);
+            }}
+            onKeyUp={(event) => {
+              if (event.key === " " || event.key === "Enter") void handleTalkButtonUp(event.key);
+            }}
             disabled={isPTTDisabled || controls.resumeAllowed === false}
-            className={`flex flex-col items-center justify-center px-6 sm:px-10 py-2 sm:py-3 mx-auto rounded-full transition-all ${
+            className={`shrink-0 flex flex-col items-center justify-center px-6 sm:px-10 py-2 sm:py-3 mx-auto rounded-full transition-all ${
               isPTTDisabled || controls.resumeAllowed === false
                 ? "bg-gray-400 text-black opacity-60 cursor-not-allowed"
                 : isPTTUserSpeaking

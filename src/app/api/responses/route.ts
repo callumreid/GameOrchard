@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import OpenAI from "openai";
-import { corsHeadersFor, rateLimit } from "../../lib/apiGuard";
+import { voiceApproved } from "../../lib/voiceBudget";
+import { corsHeadersFor, isAllowedRequest, rateLimit } from "../../lib/apiGuard";
 
 export const dynamic = "force-dynamic";
 
 export async function OPTIONS(req: NextRequest) {
   return new Response(null, {
-    status: 200,
+    status: isAllowedRequest(req) ? 204 : 403,
     headers: corsHeadersFor(req),
   });
 }
@@ -14,6 +15,17 @@ export async function OPTIONS(req: NextRequest) {
 // Proxy endpoint for the OpenAI Responses API
 export async function POST(req: NextRequest) {
   const corsHeaders = corsHeadersFor(req);
+  // Only sample/debug agents need a general-purpose Responses proxy.
+  // The live game uses the dedicated session and bounded recap routes.
+  if (process.env.NODE_ENV !== "development") {
+    return NextResponse.json({ error: "Unavailable" }, { status: 404, headers: corsHeaders });
+  }
+  if (!isAllowedRequest(req)) {
+    return NextResponse.json({ error: "Origin unavailable" }, { status: 403, headers: corsHeaders });
+  }
+  if (!voiceApproved(req.headers) || !process.env.OPENAI_API_KEY) {
+    return NextResponse.json({ error: "Service unavailable" }, { status: 503, headers: corsHeaders });
+  }
 
   const limit = rateLimit(req, "responses", 60, 15 * 60 * 1000);
   if (!limit.ok) {
@@ -49,8 +61,8 @@ async function structuredResponse(
     });
 
     return NextResponse.json(response, { headers: corsHeaders });
-  } catch (err: any) {
-    console.error("responses proxy error", err);
+  } catch {
+    console.error("Debug response unavailable");
     return NextResponse.json(
       { error: "failed" },
       { status: 500, headers: corsHeaders }
@@ -70,8 +82,8 @@ async function textResponse(
     });
 
     return NextResponse.json(response, { headers: corsHeaders });
-  } catch (err: any) {
-    console.error("responses proxy error", err);
+  } catch {
+    console.error("Debug response unavailable");
     return NextResponse.json(
       { error: "failed" },
       { status: 500, headers: corsHeaders }

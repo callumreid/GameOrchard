@@ -37,6 +37,7 @@ export default function BaseGame({
   const [countdown, setCountdown] = useState(5);
   const [timerStarted, setTimerStarted] = useState(false);
   const [showHorrorBanner, setShowHorrorBanner] = useState(false);
+  const resultAccepted = useRef(false);
   const [horrorFlickerCount, setHorrorFlickerCount] = useState(0);
   const [finalResult, setFinalResult] = useState<{
     success: boolean;
@@ -104,6 +105,7 @@ export default function BaseGame({
     } else if (
       gameState.status === "playing" &&
       gameState.timeRemaining === 0 &&
+      timerStarted && !resultAccepted.current &&
       resumeAllowed
     ) {
       if (onTimeout) {
@@ -128,7 +130,9 @@ export default function BaseGame({
     }));
 
     if (sendPlayerText) {
-      sendPlayerText(`${title} begins now! ${instructions}`);
+      // Add round context now. UnifiedRuntime requests the host reply with
+      // its explicit start tool message after the existing 800 ms delay.
+      sendPlayerText(`${title} begins now! ${instructions}`, { triggerResponse: false });
     }
 
     if (playSound) {
@@ -138,24 +142,20 @@ export default function BaseGame({
 
   const endGame = useCallback(
     (success: boolean, message?: string, score?: number) => {
+      // A second finish tool call must not award this same round twice.
+      if (resultAccepted.current) return;
+      resultAccepted.current = true;
       const finalScore = score ?? gameState.score;
       const timeElapsed = duration - gameState.timeRemaining;
 
       // Pause the game timer immediately on finish
       setTimerStarted(false);
 
-      console.log("🎬 BaseGame endGame called - starting horror sequence:", {
-        success,
-        message,
-        score: finalScore,
-      });
-
       // Store final result
       setFinalResult({ success, score: finalScore });
 
       // Start horror sequence
       setShowHorrorBanner(true);
-      console.log("🎬 Horror banner state set to true");
 
       // Flicker effect
       let currentFlicker = 0;
@@ -235,7 +235,7 @@ export default function BaseGame({
         }`}
       >
         {/* Game Area */}
-        <div className="flex-1 flex flex-col items-center justify-center p-4">
+        <div className="flex-1 min-h-0 flex flex-col items-center justify-center p-2 sm:p-4">
           {React.cloneElement(
             children as React.ReactElement<any>,
             {
@@ -267,10 +267,6 @@ export default function BaseGame({
       {/* Horror Banner - Full Screen Takeover */}
       {showHorrorBanner &&
         (() => {
-          console.log(
-            "🎬 HORROR BANNER RENDERING - flickerCount:",
-            horrorFlickerCount
-          );
           return (
             <div
               className={`fixed inset-0 w-screen h-full flex items-center justify-center z-[999999] transition-colors duration-[50ms] ${
@@ -280,17 +276,17 @@ export default function BaseGame({
               {horrorFlickerCount >= 8 && (
                 <div className="w-full h-full flex items-center justify-center">
                   <div
-                    className={`text-black text-4xl sm:text-6xl font-black border-[10px] border-black rounded-[20px] min-h-[500px] flex flex-col justify-center items-center text-center p-[40px] max-w-[95%] ${
+                    className={`text-black text-4xl sm:text-6xl font-black border-[10px] border-black rounded-[20px] min-h-[min(500px,96dvh)] flex flex-col justify-center items-center text-center p-4 sm:p-[40px] max-w-[95%] ${
                       finalResult.success ? "bg-[#00ff00]" : "bg-[#ff0000]"
                     }`}
                   >
-                    <div className="text-8xl sm:text-10xl mb-[30px]">
+                    <div className="text-[min(6rem,15dvh)] sm:text-10xl mb-[min(30px,4dvh)]">
                       {finalResult.success ? "🏆" : "😢"}
                     </div>
-                    <div className="text-4xl sm:text-6xl font-black leading-[1.2]">
+                    <div className="text-[min(2.25rem,8vw,8dvh)] sm:text-6xl font-black leading-[1.2]">
                       {finalResult.success ? "WINNER WINNER" : "LOSER LOSER"}
                     </div>
-                    <div className="text-4xl sm:text-6xl font-black leading-[1.2]">
+                    <div className="text-[min(2.25rem,8vw,8dvh)] sm:text-6xl font-black leading-[1.2]">
                       {finalResult.success
                         ? "CHICKEN DINNER!"
                         : "CHICKEN HOOSIER!"}
