@@ -1,13 +1,15 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import "./lib/envSetup";
-import { Analytics } from "@vercel/analytics/next";
+import { OrchardAnalytics } from "./lib/orchardEvents";
+import { voiceAvailable } from "./lib/voiceBudget";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://www.gameorchard.beer"),
-  title: "Game Orchard | Talk Your Way Out of Anything",
+  title: "Game Orchard | Three-Round AI Voice Game",
   description:
-    "Woo aliens, sell a lemon, befriend a paranoid turkey. Quick, witty, and slightly unhinged—powered by realtime AI.",
+    "Hold to talk your way through three quick rounds with an AI host. Woo aliens, sell a lemon or befriend a paranoid turkey. Play in your browser with a microphone.",
+  referrer: "strict-origin",
   alternates: {
     canonical: "/",
   },
@@ -20,8 +22,8 @@ export const metadata: Metadata = {
     images: [
       {
         url: "/og-image.png",
-        width: 1200,
-        height: 630,
+        width: 3016,
+        height: 1642,
         alt: "Game Orchard",
       },
     ],
@@ -49,7 +51,7 @@ export default function RootLayout({
     <html lang="en">
       <body className={`antialiased`}>
         {children}
-        <Analytics />
+        <OrchardAnalytics gamesAvailable={voiceAvailable()} />
       </body>
     </html>
   );

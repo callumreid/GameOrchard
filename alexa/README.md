@@ -5,8 +5,10 @@ Voice port of the Game Orchard microgames. The backend is
 exact realtime host prompts in text mode: scenario brief → player answer
 (catch-all slot) → LLM judge → score + BARK BARK.
 
-Costs pennies per round (two gpt-5.4-mini/gpt-4o-mini JSON calls) instead of
-the realtime-audio dollars the web version burns.
+With paid generation enabled, one round can request both a scenario and a
+judgment. Each can use a backup model. The actual cost depends on usage.
+With generation disabled the skill uses its existing local fallback responses.
+The browser game still needs an available realtime host.
 
 ## Console setup (one-time, ~15 min)
 
@@ -33,9 +35,16 @@ Monetization tab → In-Skill Products → Create:
 
 ## Env vars (Vercel, gameorchard project)
 
-- `OPENAI_API_KEY` — already set (shared studio key)
-- `ALEXA_SKILL_ID` — set after skill creation (optional but recommended)
-- `ALEXA_OPENAI_MODEL` — optional model override (default gpt-5.4-mini → gpt-4o-mini fallback)
+- Keep `VOICE_DISABLED=1` until project ownership, authorized models, budget
+  enforcement and usage have been verified. This switch prevents new calls.
+  It cannot terminate active realtime connections.
+- `HOUSEBOAT_VOICE_PROJECT=gameorchard` selects the browser voice project.
+- `HOUSEBOAT_ALEXA_TEXT_PROJECT=gameorchard` additionally opts in to Alexa
+  text calls. Leave unset unless this separate use has been reviewed.
+- `OPENAI_API_KEY` must belong to the intended project. Never put it in a
+  client bundle. Neither a project label nor a request counter caps spend.
+- `ALEXA_SKILL_ID` — set after skill creation, required for model-backed Alexa responses
+- `ALEXA_OPENAI_MODEL` — optional model override (default gpt-5.4-mini → gpt-6-luna fallback)
 - `ALEXA_SKIP_VERIFY=1` — LOCAL DEV ONLY, never in prod
 
 ## Local testing

@@ -7,7 +7,7 @@ export interface GameResult {
 
 export interface GameProps {
   onGameEnd: (result: GameResult) => void;
-  sendPlayerText?: (text: string) => void;
+  sendPlayerText?: (text: string, options?: { triggerResponse?: boolean }) => void;
   playSound?: (soundId: string) => void;
   isPTTUserSpeaking?: boolean;
   userColor?: string;

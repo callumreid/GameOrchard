@@ -3,28 +3,15 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   // output: "export",
   trailingSlash: true,
+  // Keep the numeric server-side recap usage counter. Do not print voice
+  // transcripts or SDK event data in the browser's production console.
+  compiler: {
+    removeConsole: process.env.NODE_ENV === "production" ? { exclude: ["info"] } : false,
+  },
   images: {
     unoptimized: true,
   },
-  async headers() {
-    return [
-      {
-        // Apply CORS headers to all API routes
-        source: "/api/:path*",
-        headers: [
-          { key: "Access-Control-Allow-Origin", value: "*" },
-          {
-            key: "Access-Control-Allow-Methods",
-            value: "GET, POST, PUT, DELETE, OPTIONS",
-          },
-          {
-            key: "Access-Control-Allow-Headers",
-            value: "Content-Type, Authorization",
-          },
-        ],
-      },
-    ];
-  },
+  // Origin checks and CORS belong to each API route.
 };
 
 export default nextConfig;

@@ -304,7 +304,8 @@ function App() {
     sendEvent({
       type: "session.update",
       session: {
-        turn_detection: turnDetection,
+        type: "realtime",
+        audio: { input: { turn_detection: turnDetection } },
       },
     });
 
@@ -319,7 +320,8 @@ function App() {
     sendEvent({
       type: "session.update",
       session: {
-        instructions: instructions,
+        type: "realtime",
+        instructions,
       },
     });
   };

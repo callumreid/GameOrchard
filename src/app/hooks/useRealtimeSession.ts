@@ -5,13 +5,18 @@ import {
   OpenAIRealtimeWebRTC,
 } from "@openai/agents/realtime";
 
-import { audioFormatForCodec, applyCodecPreferences } from "../lib/codecUtils";
+import { acceptsGameHost, sessionConfig, WEBRTC_ENDPOINT } from "../lib/realtimeConfig";
+import { VoiceServiceError } from "../lib/prepareVoice";
+import { ensureVoiceTrack, stopInput } from "../lib/voiceTrack";
+import { applyCodecPreferences } from "../lib/codecUtils";
 import { useEvent } from "../contexts/EventContext";
 import { useHandleSessionHistory } from "./useHandleSessionHistory";
 import { usePermissions } from "./usePermissions";
 import { SessionStatus } from "../types";
 
 export interface RealtimeSessionCallbacks {
+  onFirstExchange?: () => void;
+  onFirstCommit?: () => void;
   onConnectionChange?: (status: SessionStatus) => void;
   onAgentHandoff?: (agentName: string) => void;
 }
@@ -20,6 +25,8 @@ export interface ConnectOptions {
   getEphemeralKey: () => Promise<string>;
   initialAgents: RealtimeAgent[];
   audioElement?: HTMLAudioElement;
+  mediaStream?: MediaStream;
+  signal?: AbortSignal;
   extraContext?: Record<string, any>;
   outputGuardrails?: any[];
 }
@@ -28,14 +35,13 @@ export function useRealtimeSession(callbacks: RealtimeSessionCallbacks = {}) {
   const sessionRef = useRef<RealtimeSession | null>(null);
   const [status, setStatus] = useState<SessionStatus>("DISCONNECTED");
   const { logClientEvent } = useEvent();
-  const { requestMicrophonePermission, checkSecureContext } = usePermissions();
+  const { checkSecureContext } = usePermissions();
 
   // Keep a handle to the active RTCPeerConnection used by the SDK transport so
   // we can manipulate the outbound microphone track when the app backgrounds.
   const pcRef = useRef<RTCPeerConnection | null>(null);
-  // Track whether we explicitly stopped the mic track due to backgrounding
-  // so we can conditionally restore it upon a foreground PTT event.
-  const micStoppedByBackgroundRef = useRef<boolean>(false);
+  const press = useRef<AbortController | null>(null);
+  const transmitting = useRef(false);
   // Keep a reference to the SDK's output audio element to resume playback on user gesture
   const outputAudioElementRef = useRef<HTMLAudioElement | null>(null);
 
@@ -107,22 +113,39 @@ export function useRealtimeSession(callbacks: RealtimeSessionCallbacks = {}) {
         `Call ${finishFn}({success, score, message}) now. Only call the function, no additional words.`
       );
       state.enforcementSent = true;
-    } catch (err) {
-      console.warn("Failed to enforce finish tool call:", err);
+    } catch {
+      console.warn("Could not request a game result");
     }
   }
 
+  // A non-empty microphone transcription followed by a host response.
+  // Keep only the state of this sequence. Do not send or store the words here.
+  const exchange = useRef<"waiting" | "heard" | "done">("waiting");
+  const committed = useRef(false);
   function handleTransportEvent(event: any) {
+    if (committed.current && exchange.current === "waiting" &&
+        event.type === "conversation.item.input_audio_transcription.completed" &&
+        typeof event.transcript === "string" && event.transcript.trim()) {
+      exchange.current = "heard";
+    } else if (exchange.current === "heard" &&
+        (event.type === "response.audio_transcript.done" ||
+         event.type === "response.output_audio_transcript.done") &&
+        typeof event.transcript === "string" && event.transcript.trim()) {
+      exchange.current = "done";
+      callbacks.onFirstExchange?.();
+    }
     // Handle additional server events that aren't managed by the session
     switch (event.type) {
       case "conversation.item.input_audio_transcription.completed": {
         historyHandlers.handleTranscriptionCompleted(event);
         break;
       }
+      case "response.output_audio_transcript.done":
       case "response.audio_transcript.done": {
         historyHandlers.handleTranscriptionCompleted(event);
         break;
       }
+      case "response.output_audio_transcript.delta":
       case "response.audio_transcript.delta": {
         historyHandlers.handleTranscriptionDelta(event);
         break;
@@ -147,191 +170,196 @@ export function useRealtimeSession(callbacks: RealtimeSessionCallbacks = {}) {
     []
   );
 
-  const handleAgentHandoff = (item: any) => {
-    const history = item.context.history;
-    const lastMessage = history[history.length - 1];
-    const agentName = lastMessage.name.split("transfer_to_")[1];
-    callbacks.onAgentHandoff?.(agentName);
-  };
+  // Register before connect, so an early transport event cannot race a render.
+  function bindSession(session: RealtimeSession) {
+    // Log server errors
+    session.on("error", () => {
+      if (sessionRef.current !== session) return;
+      logServerEvent({
+        type: "error",
+        message: "Voice service error",
+      });
+    });
 
-  useEffect(() => {
-    if (sessionRef.current) {
-      // Log server errors
-      sessionRef.current.on("error", (...args: any[]) => {
-        logServerEvent({
-          type: "error",
-          message: args[0],
+    // history events
+    session.on("agent_handoff", (_context, _from, to) => {
+      if (sessionRef.current !== session) return;
+      callbacks.onAgentHandoff?.(to.name);
+    });
+
+    // Wrap tool events to maintain game state for finish enforcement
+    session.on(
+      "agent_tool_start",
+      (details: any, agent: any, fn: any) => {
+        if (sessionRef.current !== session) return;
+        const fnName: string | undefined = fn?.name;
+        const startSuffix = extractGameSuffixFromStart(fnName ?? null);
+        if (startSuffix) {
+          gameStateRef.current.currentStartFunction = `start_${startSuffix}_game`;
+          gameStateRef.current.currentFinishFunction = `finish_${startSuffix}_game`;
+          gameStateRef.current.finishCalled = false;
+          gameStateRef.current.enforcementSent = false;
+        }
+        historyHandlers.handleAgentToolStart(details, agent, fn);
+      }
+    );
+
+    session.on(
+      "agent_tool_end",
+      (details: any, agent: any, fn: any, result: any) => {
+        if (sessionRef.current !== session) return;
+        const fnName: string | undefined = fn?.name;
+        const finishSuffix = extractGameSuffixFromFinish(fnName ?? null);
+        if (finishSuffix) {
+          // Mark finished and clear enforcement flag
+          gameStateRef.current.finishCalled = true;
+          gameStateRef.current.enforcementSent = false;
+        }
+        historyHandlers.handleAgentToolEnd(details, agent, fn, result);
+      }
+    );
+
+    session.on("history_updated", (items: any[]) => {
+      if (sessionRef.current !== session) return;
+      // Check for celebratory text before finish tool call
+      try {
+        items.forEach((item: any) => {
+          if (!item || item.type !== "message" || item.role !== "assistant")
+            return;
+          const content: any[] = item.content ?? [];
+          const text = content
+            .map((c: any) => (c?.type === "output_text" || c?.type === "text" ? c.text ?? "" : ""))
+            .filter(Boolean)
+            .join("\n");
+          if (text) enforceFinishIfNeeded(text);
         });
-      });
+      } catch {
+        console.error("Could not process the updated round");
+      }
+      historyHandlers.handleHistoryUpdated(items);
+    });
 
-      // history events
-      sessionRef.current.on("agent_handoff", handleAgentHandoff);
-
-      // Wrap tool events to maintain game state for finish enforcement
-      sessionRef.current.on(
-        "agent_tool_start",
-        (details: any, agent: any, fn: any) => {
-          const fnName: string | undefined = fn?.name;
-          const startSuffix = extractGameSuffixFromStart(fnName ?? null);
-          if (startSuffix) {
-            gameStateRef.current.currentStartFunction = `start_${startSuffix}_game`;
-            gameStateRef.current.currentFinishFunction = `finish_${startSuffix}_game`;
-            gameStateRef.current.finishCalled = false;
-            gameStateRef.current.enforcementSent = false;
-          }
-          historyHandlers.handleAgentToolStart(details, agent, fn);
+    session.on("history_added", (item: any) => {
+      if (sessionRef.current !== session) return;
+      try {
+        if (item && item.type === "message" && item.role === "assistant") {
+          const content: any[] = item.content ?? [];
+          const text = content
+            .map((c: any) => (c?.type === "output_text" || c?.type === "text" ? c.text ?? "" : ""))
+            .filter(Boolean)
+            .join("\n");
+          if (text) enforceFinishIfNeeded(text);
         }
-      );
+      } catch {
+        console.error("Could not process the new turn");
+      }
+      historyHandlers.handleHistoryAdded(item);
+    });
 
-      sessionRef.current.on(
-        "agent_tool_end",
-        (details: any, agent: any, fn: any, result: any) => {
-          const fnName: string | undefined = fn?.name;
-          const finishSuffix = extractGameSuffixFromFinish(fnName ?? null);
-          if (finishSuffix) {
-            // Mark finished and clear enforcement flag
-            gameStateRef.current.finishCalled = true;
-            gameStateRef.current.enforcementSent = false;
-          }
-          historyHandlers.handleAgentToolEnd(details, agent, fn, result);
-        }
-      );
+    session.on(
+      "guardrail_tripped",
+      historyHandlers.handleGuardrailTripped
+    );
 
-      sessionRef.current.on("history_updated", (items: any[]) => {
-        // Check for celebratory text before finish tool call
-        try {
-          items.forEach((item: any) => {
-            if (!item || item.type !== "message" || item.role !== "assistant")
-              return;
-            const content: any[] = item.content ?? [];
-            const text = content
-              .map((c: any) => (c?.type === "input_text" ? c.text ?? "" : ""))
-              .filter(Boolean)
-              .join("\n");
-            if (text) enforceFinishIfNeeded(text);
-          });
-        } catch (e) {
-          console.error("Error in history_updated:", e);
-        }
-        historyHandlers.handleHistoryUpdated(items);
-      });
-
-      sessionRef.current.on("history_added", (item: any) => {
-        try {
-          if (item && item.type === "message" && item.role === "assistant") {
-            const content: any[] = item.content ?? [];
-            const text = content
-              .map((c: any) => (c?.type === "input_text" ? c.text ?? "" : ""))
-              .filter(Boolean)
-              .join("\n");
-            if (text) enforceFinishIfNeeded(text);
-          }
-        } catch (e) {
-          console.error("Error in history_updated:", e);
-        }
-        historyHandlers.handleHistoryAdded(item);
-      });
-
-      sessionRef.current.on(
-        "guardrail_tripped",
-        historyHandlers.handleGuardrailTripped
-      );
-
-      // additional transport events
-      sessionRef.current.on("transport_event", handleTransportEvent);
-    }
-  }, [sessionRef.current]);
+    // additional transport events
+    session.on("transport_event", event => {
+      if (sessionRef.current === session) handleTransportEvent(event);
+    });
+  }
 
   const connect = useCallback(
     async ({
       getEphemeralKey,
       initialAgents,
       audioElement,
+      mediaStream,
+      signal,
       extraContext,
       outputGuardrails,
     }: ConnectOptions) => {
       if (sessionRef.current) return; // already connected
 
-      // Check secure context and permissions before connecting
-      if (!checkSecureContext()) {
-        console.error("Cannot connect: not in secure context");
-        updateStatus("DISCONNECTED");
-        return;
-      }
-
-      // Request microphone permission before establishing WebRTC connection
-      const hasPermission = await requestMicrophonePermission();
-      if (!hasPermission) {
-        console.error("Cannot connect: microphone permission denied");
-        updateStatus("DISCONNECTED");
-        return;
-      }
-
+      if (!checkSecureContext()) throw new Error("Secure context required");
+      signal?.throwIfAborted();
+      exchange.current = "waiting";
+      committed.current = false;
       updateStatus("CONNECTING");
 
       const ek = await getEphemeralKey();
+      signal?.throwIfAborted();
       const rootAgent = initialAgents[0];
 
-      // This lets you use the codec selector in the UI to force narrow-band (8 kHz) codecs to
-      //  simulate how the voice agent sounds over a PSTN/SIP phone call.
-      const codecParam = codecParamRef.current;
-      const audioFormat = audioFormatForCodec(codecParam);
-      console.log(
-        `[RealtimeSession] Using codec: ${codecParam}, audio format: ${audioFormat}`
-      );
-
-      sessionRef.current = new RealtimeSession(rootAgent, {
-        transport: new OpenAIRealtimeWebRTC({
-          audioElement,
-          // Set preferred codec before offer creation
-          changePeerConnection: async (pc: RTCPeerConnection) => {
-            applyCodec(pc);
-
-            // Set up the connection to support audio but initially mute it to prevent automatic transcription
-            console.log(
-              "[RealtimeSession] Setting up WebRTC with muted microphone initially - will unmute on PTT"
-            );
-
-            // Capture a reference to the RTCPeerConnection for mic track control
-            pcRef.current = pc;
-
-            return pc;
-          },
-        }),
-        model: "gpt-realtime",
-        config: {
-          inputAudioFormat: audioFormat,
-          outputAudioFormat: audioFormat,
-          inputAudioTranscription: {
-            model: "gpt-4o-mini-transcribe",
-          },
-          turnDetection: undefined,
+      const transport = new OpenAIRealtimeWebRTC({
+        baseUrl: WEBRTC_ENDPOINT,
+        audioElement,
+        mediaStream,
+        changePeerConnection: async (pc: RTCPeerConnection) => {
+          signal?.throwIfAborted();
+          applyCodec(pc);
+          pcRef.current = pc;
+          return pc;
         },
+      });
+      const session = new RealtimeSession(rootAgent, {
+        ...sessionConfig(codecParamRef.current),
+        transport,
         // Add a lightweight guardrail that nudges the agent to call the finish_* tool
         outputGuardrails: outputGuardrails ?? [],
         context: extraContext ?? {},
       });
 
-      await sessionRef.current.connect({ apiKey: ek });
-
-      // Track the output audio element used by the SDK
-      outputAudioElementRef.current =
-        (sessionRef.current as any)?.transport?.audioElement ??
-        (typeof audioElement !== "undefined" ? audioElement : null);
-
-      // Initially mute the session to prevent automatic transcription
-      console.log("[RealtimeSession] Muting WebRTC session initially");
-      sessionRef.current.mute(true);
-
-      updateStatus("CONNECTED");
+      sessionRef.current = session;
+      bindSession(session);
+      // SDK 0.25 may resolve connect() after 5s without a session.updated.
+      // Only this attempt's first acknowledgement can unlock Start.
+      let accepted: boolean | undefined;
+      session.on("transport_event", (event: any) => {
+        if (event.type === "session.updated" && accepted === undefined && sessionRef.current === session) {
+          accepted = acceptsGameHost(event.session, rootAgent.tools);
+        }
+      });
+      session.mute(true);
+      try {
+        await session.connect({ apiKey: ek });
+        // WebRTC may resolve the SDK's listener before invoking our listener
+        // for the same message. Let that message finish dispatching.
+        if (accepted === undefined) await new Promise<void>(resolve => setTimeout(resolve, 0));
+        signal?.throwIfAborted();
+        if (sessionRef.current !== session) {
+          session.close();
+          throw new DOMException("Session replaced", "AbortError");
+        }
+        if (!accepted || transport.status !== "connected") throw new VoiceServiceError();
+        outputAudioElementRef.current = audioElement ?? null;
+        transport.on("connection_change", (state) => {
+          if (state !== "disconnected" || sessionRef.current !== session) return;
+          disconnect();
+        });
+        updateStatus("CONNECTED");
+      } catch (error) {
+        if (sessionRef.current === session) {
+          sessionRef.current = null;
+          stopInput(pcRef.current);
+          pcRef.current = null;
+          session.close();
+        }
+        throw error;
+      }
     },
-    [callbacks, updateStatus, checkSecureContext, requestMicrophonePermission]
+    [callbacks, updateStatus, checkSecureContext]
   );
 
   const disconnect = useCallback(() => {
-    sessionRef.current?.close();
+    press.current?.abort();
+    press.current = null;
+    transmitting.current = false;
+    const session = sessionRef.current;
     sessionRef.current = null;
+    stopInput(pcRef.current);
     pcRef.current = null;
+    // Best effort only. The channel may already be closed.
+    try { session?.interrupt(); } catch { /* Continue local teardown. */ }
+    session?.close();
     outputAudioElementRef.current = null;
     updateStatus("DISCONNECTED");
   }, [updateStatus]);
@@ -346,9 +374,9 @@ export function useRealtimeSession(callbacks: RealtimeSessionCallbacks = {}) {
     sessionRef.current?.interrupt();
   }, []);
 
-  const sendUserText = useCallback((text: string) => {
+  const sendUserText = useCallback((text: string, options?: { triggerResponse?: boolean }) => {
     assertconnected();
-    sessionRef.current!.sendMessage(text);
+    sessionRef.current!.transport.sendMessage(text, {}, options);
   }, []);
 
   const sendEvent = useCallback((ev: any) => {
@@ -359,97 +387,13 @@ export function useRealtimeSession(callbacks: RealtimeSessionCallbacks = {}) {
     sessionRef.current?.mute(m);
   }, []);
 
-  /**
-   * Best-effort: Ensure there is a live local microphone track attached to the
-   * outbound audio sender. If the track was stopped (e.g., due to backgrounding),
-   * reacquire permission and attach a fresh track. Invoked before PTT start.
-   */
-  const ensureLocalMicTrack = useCallback(async () => {
-    try {
-      const pc = pcRef.current;
-      if (!pc) return;
-      const sender = pc
-        .getSenders()
-        .find((s) => s.track && s.track.kind === "audio");
-
-      // Case 1: We have a sender with a live track
-      if (sender && sender.track && sender.track.readyState === "live") {
-        return;
-      }
-
-      // Case 2: We have a sender but its track is ended or null
-      let targetSender = sender;
-      if (!targetSender) {
-        // Try to find an audio sender even if its track was cleared
-        targetSender = pc
-          .getSenders()
-          .find((s) => (s.track?.kind ?? "audio") === "audio") as
-          | RTCRtpSender
-          | undefined;
-      }
-
-      // Reacquire microphone
-      const hasPermission = await requestMicrophonePermission();
-      if (!hasPermission) {
-        console.warn(
-          "[RealtimeSession] Microphone permission not granted when attempting to ensure mic track"
-        );
-        return;
-      }
-      const gum = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const newTrack = gum.getAudioTracks()[0];
-      if (!newTrack) return;
-
-      if (targetSender) {
-        await targetSender.replaceTrack(newTrack);
-      } else {
-        // Fallback: add a new sendonly transceiver if none exists
-        pc.addTransceiver(newTrack, { direction: "sendonly" });
-      }
-    } catch (err) {
-      console.warn("[RealtimeSession] Failed to ensure local mic track:", err);
-    }
-  }, [requestMicrophonePermission]);
-
-  /**
-   * Stop and detach the local microphone track to release hardware (iOS orange dot)
-   * and mute the session so nothing is sent upstream while in background.
-   */
   const pauseMicHardware = useCallback(async () => {
-    try {
-      sessionRef.current?.mute(true);
-      const pc = pcRef.current;
-      if (!pc) return;
-      const sender = pc
-        .getSenders()
-        .find((s) => s.track && s.track.kind === "audio");
-      if (sender?.track) {
-        try {
-          sender.track.stop();
-        } catch (_) {}
-        try {
-          await sender.replaceTrack(null);
-        } catch (_) {}
-        micStoppedByBackgroundRef.current = true;
-      }
-    } catch (err) {
-      console.warn("[RealtimeSession] pauseMicHardware failed:", err);
-    }
+    press.current?.abort();
+    press.current = null;
+    transmitting.current = false;
+    sessionRef.current?.mute(true);
+    stopInput(pcRef.current);
   }, []);
-
-  /**
-   * Optionally restore the microphone track if we previously stopped it due to backgrounding.
-   * Prefer calling this from a user gesture (e.g., PTT start) to satisfy browser policies.
-   */
-  const resumeMicHardware = useCallback(async () => {
-    if (!micStoppedByBackgroundRef.current) return;
-    try {
-      await ensureLocalMicTrack();
-      micStoppedByBackgroundRef.current = false;
-    } catch (err) {
-      console.warn("[RealtimeSession] resumeMicHardware failed:", err);
-    }
-  }, [ensureLocalMicTrack]);
 
   /**
    * Resume output audio element playback on a user gesture (e.g., PTT press),
@@ -465,33 +409,53 @@ export function useRealtimeSession(callbacks: RealtimeSessionCallbacks = {}) {
   }, []);
 
   const pushToTalkStart = useCallback(async () => {
-    if (!sessionRef.current) return;
-
-    // Unmute the session for push-to-talk
-    console.log("[PTT] Unmuting WebRTC session");
-    // Ensure remote audio playback is resumed on user gesture
+    const session = sessionRef.current;
+    const pc = pcRef.current;
+    if (!session || !pc || press.current) return false;
     resumeOutputAudio();
-    // Ensure there is a live microphone track (may have been stopped on background)
-    await resumeMicHardware();
-    await ensureLocalMicTrack();
-    sessionRef.current.mute(false);
+    const controller = new AbortController();
+    press.current = controller;
+    try {
+      const ready = await ensureVoiceTrack(pc, navigator.mediaDevices, controller.signal);
+      if (!ready || controller.signal.aborted || sessionRef.current !== session) return false;
+      session.transport.sendEvent({ type: "input_audio_buffer.clear" });
+      session.mute(false);
+      transmitting.current = true;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (!transmitting.current && press.current === controller) press.current = null;
+    }
+  }, [resumeOutputAudio]);
 
-    sessionRef.current.transport.sendEvent({
-      type: "input_audio_buffer.clear",
-    } as any);
-  }, []);
+  const pushToTalkStop = useCallback(async (commit = true) => {
+    press.current?.abort();
+    press.current = null;
+    const session = sessionRef.current;
+    if (!session || !transmitting.current) return;
+    transmitting.current = false;
+    session.mute(true);
+    if (!commit) {
+      session.transport.sendEvent({ type: "input_audio_buffer.clear" });
+      return;
+    }
+    session.transport.sendEvent({ type: "input_audio_buffer.commit" });
+    if (!committed.current) {
+      committed.current = true;
+      callbacks.onFirstCommit?.();
+    }
+    session.transport.sendEvent({ type: "response.create" });
+  }, [callbacks]);
 
-  const pushToTalkStop = useCallback(async () => {
-    if (!sessionRef.current) return;
-
-    // Mute the session again
-    console.log("[PTT] Muting WebRTC session");
-    sessionRef.current.mute(true);
-
-    sessionRef.current.transport.sendEvent({
-      type: "input_audio_buffer.commit",
-    } as any);
-    sessionRef.current.transport.sendEvent({ type: "response.create" } as any);
+  useEffect(() => () => {
+    press.current?.abort();
+    const session = sessionRef.current;
+    sessionRef.current = null;
+    stopInput(pcRef.current);
+    // Best effort only. The channel may already be closed.
+    try { session?.interrupt(); } catch { /* Continue local teardown. */ }
+    session?.close();
   }, []);
 
   return {
@@ -505,7 +469,6 @@ export function useRealtimeSession(callbacks: RealtimeSessionCallbacks = {}) {
     pushToTalkStop,
     interrupt,
     pauseMicHardware,
-    resumeMicHardware,
     resumeOutputAudio,
   } as const;
 }

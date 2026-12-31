@@ -67,8 +67,10 @@ export function useGameAgent(options: UseGameAgentOptions = {}) {
   const [currentScenario, setCurrentScenario] = useState<GameScenario | null>(
     null
   );
+  // Previous turns stay in the room transcript. Replaying the same game
+  // must not immediately consume an old finish tool result.
   const [processedItemIds, setProcessedItemIds] = useState<Set<string>>(
-    new Set()
+    () => new Set(transcriptItems.map((item) => item.itemId))
   );
 
   // Listen for game tool calls in the transcript items
@@ -97,28 +99,20 @@ export function useGameAgent(options: UseGameAgentOptions = {}) {
             setIsGameActive(true);
             onGameStart?.(scenario);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse child advice game start scenario:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         } else if (
           item.title.includes("finish_child_advice_game") &&
           gameType === "advise-the-child"
         ) {
           try {
-            console.log("🔍 Found finish_child_advice_game breadcrumb:", item);
             const result = item.data as GameFinishResult;
-            console.log("🔍 Parsed result:", result);
             setIsGameActive(false);
             onGameFinish?.(result);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse child advice game finish result:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         }
         // Handle police stall game
@@ -133,28 +127,20 @@ export function useGameAgent(options: UseGameAgentOptions = {}) {
             setIsGameActive(true);
             onGameStart?.(scenario);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse police stall game start scenario:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         } else if (
           item.title.includes("finish_police_stall_game") &&
           gameType === "stall-the-police"
         ) {
           try {
-            console.log("🔍 Found finish_police_stall_game breadcrumb:", item);
             const result = item.data as GameFinishResult;
-            console.log("🔍 Parsed result:", result);
             setIsGameActive(false);
             onGameFinish?.(result);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse police stall game finish result:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         }
         // Handle alien convince game
@@ -169,31 +155,20 @@ export function useGameAgent(options: UseGameAgentOptions = {}) {
             setIsGameActive(true);
             onGameStart?.(scenario);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse alien convince game start scenario:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         } else if (
           item.title.includes("finish_alien_convince_game") &&
           gameType === "convince-the-aliens"
         ) {
           try {
-            console.log(
-              "🔍 Found finish_alien_convince_game breadcrumb:",
-              item
-            );
             const result = item.data as GameFinishResult;
-            console.log("🔍 Parsed result:", result);
             setIsGameActive(false);
             onGameFinish?.(result);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse alien convince game finish result:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         }
         // Handle self-evaluation game
@@ -208,31 +183,20 @@ export function useGameAgent(options: UseGameAgentOptions = {}) {
             setIsGameActive(true);
             onGameStart?.(scenario);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse self-evaluation game start scenario:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         } else if (
           item.title.includes("finish_self_evaluation_game") &&
           gameType === "evaluate-yourself"
         ) {
           try {
-            console.log(
-              "🔍 Found finish_self_evaluation_game breadcrumb:",
-              item
-            );
             const result = item.data as GameFinishResult;
-            console.log("🔍 Parsed result:", result);
             setIsGameActive(false);
             onGameFinish?.(result);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse self-evaluation game finish result:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         }
         // Handle point-the-task game
@@ -247,28 +211,20 @@ export function useGameAgent(options: UseGameAgentOptions = {}) {
             setIsGameActive(true);
             onGameStart?.(scenario);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse point-the-task game start scenario:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         } else if (
           item.title.includes("finish_point_task_game") &&
           gameType === "point-the-task"
         ) {
           try {
-            console.log("🔍 Found finish_point_task_game breadcrumb:", item);
             const result = item.data as GameFinishResult;
-            console.log("🔍 Parsed result:", result);
             setIsGameActive(false);
             onGameFinish?.(result);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse point-the-task game finish result:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         }
         // Handle pwn-the-bully game
@@ -283,28 +239,20 @@ export function useGameAgent(options: UseGameAgentOptions = {}) {
             setIsGameActive(true);
             onGameStart?.(scenario);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse pwn-the-bully game start scenario:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         } else if (
           item.title.includes("finish_bully_pwn_game") &&
           gameType === "pwn-the-bully"
         ) {
           try {
-            console.log("🔍 Found finish_bully_pwn_game breadcrumb:", item);
             const result = item.data as GameFinishResult;
-            console.log("🔍 Parsed result:", result);
             setIsGameActive(false);
             onGameFinish?.(result);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse pwn-the-bully game finish result:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         }
         // Handle explain-death game
@@ -319,31 +267,20 @@ export function useGameAgent(options: UseGameAgentOptions = {}) {
             setIsGameActive(true);
             onGameStart?.(scenario);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse explain-death game start scenario:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         } else if (
           item.title.includes("finish_death_explanation_game") &&
           gameType === "explain-death"
         ) {
           try {
-            console.log(
-              "🔍 Found finish_death_explanation_game breadcrumb:",
-              item
-            );
             const result = item.data as GameFinishResult;
-            console.log("🔍 Parsed result:", result);
             setIsGameActive(false);
             onGameFinish?.(result);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse explain-death game finish result:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         }
         // Handle excuse-the-boss game
@@ -358,28 +295,20 @@ export function useGameAgent(options: UseGameAgentOptions = {}) {
             setIsGameActive(true);
             onGameStart?.(scenario);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse excuse-the-boss game start scenario:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         } else if (
           item.title.includes("finish_boss_excuse_game") &&
           gameType === "excuse-the-boss"
         ) {
           try {
-            console.log("🔍 Found finish_boss_excuse_game breadcrumb:", item);
             const result = item.data as GameFinishResult;
-            console.log("🔍 Parsed result:", result);
             setIsGameActive(false);
             onGameFinish?.(result);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse excuse-the-boss game finish result:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         }
         // Handle attract-the-turkey game
@@ -394,31 +323,20 @@ export function useGameAgent(options: UseGameAgentOptions = {}) {
             setIsGameActive(true);
             onGameStart?.(scenario);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse attract-the-turkey game start scenario:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         } else if (
           item.title.includes("finish_turkey_attraction_game") &&
           gameType === "attract-the-turkey"
         ) {
           try {
-            console.log(
-              "🔍 Found finish_turkey_attraction_game breadcrumb:",
-              item
-            );
             const result = item.data as GameFinishResult;
-            console.log("🔍 Parsed result:", result);
             setIsGameActive(false);
             onGameFinish?.(result);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse attract-the-turkey game finish result:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         }
         // Handle lemon sale game
@@ -433,22 +351,20 @@ export function useGameAgent(options: UseGameAgentOptions = {}) {
             setIsGameActive(true);
             onGameStart?.(scenario);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error("Failed to parse lemon sale game start scenario:", e);
+          } catch {
+            console.error("Could not process a game result");
           }
         } else if (
           item.title.includes("finish_lemon_sale_game") &&
           gameType === "sell-the-lemon"
         ) {
           try {
-            console.log("🔍 Found finish_lemon_sale_game breadcrumb:", item);
             const result = item.data as GameFinishResult;
-            console.log("🔍 Parsed result:", result);
             setIsGameActive(false);
             onGameFinish?.(result);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error("Failed to parse lemon sale game finish result:", e);
+          } catch {
+            console.error("Could not process a game result");
           }
         }
         // Handle save-their-soul game
@@ -463,31 +379,20 @@ export function useGameAgent(options: UseGameAgentOptions = {}) {
             setIsGameActive(true);
             onGameStart?.(scenario);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse save-their-soul game start scenario:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         } else if (
           item.title.includes("finish_save_their_soul_game") &&
           gameType === "save-their-soul"
         ) {
           try {
-            console.log(
-              "🔍 Found finish_save_their_soul_game breadcrumb:",
-              item
-            );
             const result = item.data as GameFinishResult;
-            console.log("🔍 Parsed result:", result);
             setIsGameActive(false);
             onGameFinish?.(result);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse save-their-soul game finish result:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         }
         // Handle pitch-startup game
@@ -502,28 +407,20 @@ export function useGameAgent(options: UseGameAgentOptions = {}) {
             setIsGameActive(true);
             onGameStart?.(scenario);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse pitch-startup game start scenario:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         } else if (
           item.title.includes("finish_pitch_startup_game") &&
           gameType === "pitch-startup"
         ) {
           try {
-            console.log("🔍 Found finish_pitch_startup_game breadcrumb:", item);
             const result = item.data as GameFinishResult;
-            console.log("🔍 Parsed result:", result);
             setIsGameActive(false);
             onGameFinish?.(result);
             setProcessedItemIds((prev) => new Set(prev).add(item.itemId));
-          } catch (e) {
-            console.error(
-              "Failed to parse pitch-startup game finish result:",
-              e
-            );
+          } catch {
+            console.error("Could not process a game result");
           }
         }
       }

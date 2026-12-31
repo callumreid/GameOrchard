@@ -2,6 +2,7 @@
 
 import React, { Suspense, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
+import { RGBELoader, type RGBE } from "three/examples/jsm/loaders/RGBELoader.js";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { useGLTF, Environment } from "@react-three/drei";
 import {
@@ -20,6 +21,60 @@ type FlyingFruitsBackgroundProps = {
   scale?: number;
   isVisible?: boolean;
 };
+
+// Decoration must never take the microphone and game controls down with it.
+// Missing WebGL or models leave the same fruit-colored backdrop in place.
+class BackdropBoundary extends React.Component<{
+  children: React.ReactNode;
+  fallback: React.ReactNode;
+}> {
+  state = { unavailable: false };
+  static getDerivedStateFromError() { return { unavailable: true }; }
+  render() { return this.state.unavailable ? this.props.fallback : this.props.children; }
+}
+
+// Drei's original sunset, served locally. Share pixels across rounds, but
+// each canvas owns and releases its own GPU texture.
+let sunset: Promise<RGBE | null> | undefined;
+
+async function readSunset() {
+  try {
+    const response = await fetch("/venice_sunset_1k.hdr", {
+      credentials: "omit", mode: "same-origin", redirect: "error",
+      signal: AbortSignal.timeout?.(6000),
+    });
+    if (!response.ok) return null;
+    const bytes = await response.arrayBuffer();
+    if (bytes.byteLength !== 1_397_783) return null;
+    return new RGBELoader().parse(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function SunsetLighting() {
+  const [map, setMap] = useState<THREE.DataTexture | null>(null);
+  React.useEffect(() => {
+    let active = true;
+    let texture: THREE.DataTexture | undefined;
+    sunset ??= readSunset();
+    void sunset.then((data) => {
+      if (!active || !data) return;
+      texture = new THREE.DataTexture(data.data, data.width, data.height, THREE.RGBAFormat, data.type);
+      texture.colorSpace = THREE.LinearSRGBColorSpace;
+      texture.magFilter = texture.minFilter = THREE.LinearFilter;
+      texture.mapping = THREE.EquirectangularReflectionMapping;
+      texture.flipY = true;
+      texture.needsUpdate = true;
+      setMap(texture);
+    });
+    return () => {
+      active = false;
+      texture?.dispose();
+    };
+  }, []);
+  return map ? <Environment map={map} /> : <hemisphereLight intensity={1.8} />;
+}
 
 function FruitInstance({
   index,
@@ -123,64 +178,61 @@ export default function FlyingFruitsBackground({
         inset: 0,
         zIndex: 0,
         pointerEvents: "none",
+        backgroundColor,
         opacity: isVisible ? 1 : 0,
       }}
     >
-      <Suspense
-        fallback={
-          <div
-            className="w-full h-full"
-            style={{ backgroundColor: backgroundColor }}
-          />
-        }
-      >
-        <Canvas
-          flat
-          gl={{ antialias: false }}
-          dpr={[1, 1.5]}
-          camera={{
-            position: [0, 0, 10],
-            fov: 20,
-            near: 0.01,
-            far: depth + 15,
-          }}
-          style={{ width: "100%", height: "100%" }}
-        >
-          <color attach="background" args={[backgroundColor]} />
-          <spotLight
-            position={[10, 20, 10]}
-            penumbra={1}
-            decay={0}
-            intensity={2.5}
-            color="orange"
-          />
-          <Fruits
-            speed={speed}
-            count={count}
-            depth={depth}
-            modelPath={modelPath}
-            scale={scale}
-          />
-          <Environment preset="sunset" />
-          <EffectComposer enableNormalPass={false} multisampling={0}>
-            <DepthOfField
-              target={[0, 0, -depth * 0.5]}
-              focalLength={0.4}
-              bokehScale={10}
-              height={700}
+      <BackdropBoundary fallback={null}>
+        <Suspense
+          fallback={
+            <div
+              className="w-full h-full"
+              style={{ backgroundColor: backgroundColor }}
             />
-            {/* <ToneMapping /> */}
-          </EffectComposer>
-        </Canvas>
-      </Suspense>
+          }
+        >
+          <Canvas
+            flat
+            gl={{ antialias: false }}
+            dpr={[1, 1.5]}
+            camera={{
+              position: [0, 0, 10],
+              fov: 20,
+              near: 0.01,
+              far: depth + 15,
+            }}
+            style={{ width: "100%", height: "100%" }}
+          >
+            <color attach="background" args={[backgroundColor]} />
+            <spotLight
+              position={[10, 20, 10]}
+              penumbra={1}
+              decay={0}
+              intensity={2.5}
+              color="orange"
+            />
+            <Fruits
+              speed={speed}
+              count={count}
+              depth={depth}
+              modelPath={modelPath}
+              scale={scale}
+            />
+            <BackdropBoundary fallback={<hemisphereLight intensity={1.8} />}>
+              <SunsetLighting />
+            </BackdropBoundary>
+            <EffectComposer enableNormalPass={false} multisampling={0}>
+              <DepthOfField
+                target={[0, 0, -depth * 0.5]}
+                focalLength={0.4}
+                bokehScale={10}
+                height={700}
+              />
+              {/* <ToneMapping /> */}
+            </EffectComposer>
+          </Canvas>
+        </Suspense>
+      </BackdropBoundary>
     </div>
   );
 }
-
-// Common fruit model preloads (optional)
-useGLTF.preload("/apple.glb");
-useGLTF.preload("/banana.glb");
-useGLTF.preload("/lemon.glb");
-useGLTF.preload("/watermelon.glb");
-useGLTF.preload("/kiwi.glb");
-useGLTF.preload("/strawberry.glb");

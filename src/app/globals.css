@@ -39,3 +39,37 @@ textarea {
   -webkit-user-select: text;
   user-select: text;
 }
+
+/* Keep the play link above the fold on a phone with its address bar open. */
+.orchard-welcome {
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding-inline: max(1rem, env(safe-area-inset-left)) max(1rem, env(safe-area-inset-right));
+}
+
+@media (max-height: 540px) {
+  .orchard-welcome {
+    padding-top: max(0.75rem, env(safe-area-inset-top));
+    text-shadow: 0 1px 5px #032018;
+    background-color: #052c2b;
+    background-blend-mode: normal, soft-light;
+  }
+  .orchard-welcome a { text-shadow: none; }
+  .orchard-welcome h1 { font-size: clamp(1.875rem, 6vw, 3.25rem); }
+  .orchard-welcome h2 { font-size: 2rem; }
+  .orchard-welcome .orchard-spacer { min-height: 1.25rem; }
+  .orchard-welcome section { padding-bottom: .25rem; }
+  .orchard-welcome section > div { margin-top: .75rem; }
+}
+
+@media (min-width: 560px) and (max-height: 540px) {
+  .orchard-welcome {
+    display: grid;
+    grid-template-columns: 1fr 1.15fr;
+    grid-template-rows: 1fr auto;
+    column-gap: 1rem;
+    justify-items: center;
+  }
+  .orchard-welcome .orchard-spacer { display: none; }
+  .orchard-welcome footer { grid-column: 1 / -1; }
+}

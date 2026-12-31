@@ -1,6 +1,9 @@
 "use client";
 import React, { useState, useEffect, useRef } from "react";
 import dynamic from "next/dynamic";
+import { track } from "../lib/orchardEvents";
+import ScoreShare from "./ScoreShare";
+import FruitLink from "./FruitLink";
 import {
   getGameById,
   getImplementedGames,
@@ -54,6 +57,8 @@ export default function Games() {
       conversation?: string;
     }>
   >([]);
+  const summaryRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => summaryRequest.current?.abort(), []);
   const [summaryText, setSummaryText] = useState<string>("");
   const [isGeneratingSummary, setIsGeneratingSummary] = useState(false);
   const [summaryError, setSummaryError] = useState<string>("");
@@ -154,24 +159,27 @@ export default function Games() {
   const {
     sendUserText,
     sessionStatus,
+    prepareSession,
+    completeGameSession,
+    setupMessage,
     isWebRTCReady,
     isPTTUserSpeaking,
     resumeOutputAudio,
-    mute,
   } = useGameSession();
   const { transcriptItems, addTranscriptBreadcrumb } = useTranscript();
   const [currentRoundStartMs, setCurrentRoundStartMs] = useState<number>(0);
 
-  function startCurrentRound() {
+  function startCurrentRound(game = selectedGame, index = currentRoundIndex) {
+    track("round_started");
     setCurrentRoundStartMs(Date.now());
-    const roundNumber = currentRoundIndex + 1;
-    if (selectedGame) {
+    const roundNumber = index + 1;
+    if (game) {
       addTranscriptBreadcrumb(
-        `[Round ${roundNumber}] Start: ${selectedGame.name}`,
+        `[Round ${roundNumber}] Start: ${game.name}`,
         {
           round: roundNumber,
-          gameId: selectedGame.id,
-          gameName: selectedGame.name,
+          gameId: game.id,
+          gameName: game.name,
         }
       );
     } else {
@@ -198,14 +206,6 @@ export default function Games() {
       });
     return lines.join("\n");
   }
-
-  // Debug logging for session state
-  useEffect(() => {
-    console.log("[Games] Session state update:", {
-      sessionStatus,
-      isWebRTCReady,
-    });
-  }, [sessionStatus, isWebRTCReady]);
 
   // Control video playback based on ready state and game state
   useEffect(() => {
@@ -256,6 +256,11 @@ export default function Games() {
       didBackgroundRef.current = true;
     };
     const handleVisible = () => {
+      // An untouched or denied setup has no game or audio to resume.
+      if (gameState === "landing" && !isStarted && sessionStatus !== "CONNECTED") {
+        didBackgroundRef.current = false;
+        return;
+      }
       // On mobile, gate resumption behind explicit user gesture
       if (isMobileBrowser() && didBackgroundRef.current) {
         setRequiresResume(true);
@@ -287,9 +292,6 @@ export default function Games() {
       try {
         resumeOutputAudio();
       } catch (_) {}
-      try {
-        mute(false);
-      } catch (_) {}
     };
     const onVisibilityChange = () => {
       if (document.hidden) handleHidden();
@@ -309,15 +311,11 @@ export default function Games() {
     gameState,
     sessionStatus,
     resumeOutputAudio,
-    mute,
   ]);
 
   const handleResumeClick = () => {
     try {
       resumeOutputAudio();
-    } catch (_) {}
-    try {
-      mute(false);
     } catch (_) {}
     const el = audioRef.current;
     if (el) {
@@ -340,6 +338,19 @@ export default function Games() {
 
   // Auto-start sequence
   useEffect(() => {
+    // Voice can close while the introduction is fading out. Restore the
+    // controls without restarting the timer or asking for the mic again.
+    if (gameState === "landing" && isStarted && sessionStatus === "DISCONNECTED") {
+      setIsStarted(false);
+      setShowContent(true);
+      setShowOverlay(true);
+      setIsFlashing(false);
+      setRequiresResume(false);
+      didBackgroundRef.current = false;
+      audioRef.current?.pause();
+      videoRef.current?.pause();
+      return;
+    }
     if (
       gameState === "landing" &&
       sessionStatus === "CONNECTED" &&
@@ -360,6 +371,7 @@ export default function Games() {
       // After 10 seconds, start the game
       const startGameTimer = setTimeout(() => {
         if (selectedGame && GameComponent) {
+          track("game_started");
           startCurrentRound();
         }
       }, 10000);
@@ -453,19 +465,21 @@ export default function Games() {
   }, [implementedGames]);
 
   const handleGameEnd = (_result: any) => {
-    console.log("Game ended:", _result, "Current round:", currentRoundIndex);
+    track("round_completed");
 
     // Accumulate score and store result
     const score = Number(_result?.score || 0);
     const success = !!_result?.success;
-    const message = _result?.message as string | undefined;
+    // The recap route only ever uses these portions. Avoid transmitting
+    // additional dialogue or retaining an unbounded copy between rounds.
+    const message = typeof _result?.message === "string" ? _result.message.slice(0, 400) : undefined;
     const timeElapsed = _result?.timeElapsed as number | undefined;
     const endedGame = roundGames[currentRoundIndex];
     const nowMs = Date.now();
     const conversation = collectRoundConversation(
       currentRoundStartMs || 0,
       nowMs
-    );
+    ).slice(-1600);
     if (endedGame) {
       setRoundResults((prev) => [
         ...prev,
@@ -482,90 +496,116 @@ export default function Games() {
     }
     setTotalScore((prev) => prev + score);
 
-    // Wait for BaseGame banner to finish (6 seconds) before starting transition/end
-    setTimeout(() => {
-      const isLastRound =
-        currentRoundIndex >= Math.min(TOTAL_ROUNDS, roundGames.length) - 1;
-      if (!isLastRound) {
-        // Cycle to next transition video
-        setCurrentTransitionVideo(
-          (prev) => (prev + 1) % transitionVideos.length
-        );
+    // BaseGame already waits six seconds for the result banner. Transition
+    // as soon as it calls onGameEnd rather than briefly showing disabled PTT.
+    const isLastRound =
+      currentRoundIndex >= Math.min(TOTAL_ROUNDS, roundGames.length) - 1;
+    if (!isLastRound) {
+      // Cycle to next transition video
+      setCurrentTransitionVideo(
+        (prev) => (prev + 1) % transitionVideos.length
+      );
 
-        // Start transition to next game
-        setGameState("transition");
+      // Start transition to next game
+      setGameState("transition");
 
-        // Play transition video (handled by effect/autoplay)
-        if (videoRef.current) {
-          videoRef.current.currentTime = 0; // Rewind to start
-        }
-
-        // After 8 seconds, start next round
-        setTimeout(() => {
-          const nextIndex = currentRoundIndex + 1;
-          const nextGame = roundGames[nextIndex];
-
-          setCurrentRoundIndex(nextIndex);
-          setCurrentGameIndex(nextIndex);
-          setSelectedGame(nextGame);
-
-          const component = getGameById(nextGame.id);
-          setGameComponent(() => component);
-
-          startCurrentRound();
-        }, 8000);
-      } else {
-        // All 3 rounds completed → show end screen, generate summary
-        setGameState("end");
-        // Mark FTUE complete after finishing a 3-round session
-        try {
-          if (typeof window !== "undefined") {
-            window.localStorage.setItem("ftueCompleted", "true");
-          }
-        } catch (_) {}
-        setIsGeneratingSummary(true);
-        setSummaryError("");
-        // Kick off summary generation
-        const generate = async () => {
-          try {
-            const res = await fetch("/api/summary", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                results: [
-                  ...roundResults,
-                  {
-                    id: endedGame?.id,
-                    name: endedGame?.name,
-                    score,
-                    success,
-                    message,
-                    timeElapsed,
-                    conversation,
-                  },
-                ],
-                totalScore: totalScore + score,
-                rounds: Math.min(TOTAL_ROUNDS, roundGames.length),
-              }),
-            });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data?.error || "Failed to summarize");
-            setSummaryText(data?.summary || "");
-          } catch (e: any) {
-            console.error("Summary generation failed", e);
-            setSummaryError(e?.message || "Failed to generate summary");
-          } finally {
-            setIsGeneratingSummary(false);
-          }
-        };
-        generate();
+      // Play transition video (handled by effect/autoplay)
+      if (videoRef.current) {
+        videoRef.current.currentTime = 0; // Rewind to start
       }
-    }, 6000);
+
+      // After 8 seconds, start next round
+      setTimeout(() => {
+        const nextIndex = currentRoundIndex + 1;
+        const nextGame = roundGames[nextIndex];
+
+        setCurrentRoundIndex(nextIndex);
+        setCurrentGameIndex(nextIndex);
+        setSelectedGame(nextGame);
+
+        const component = getGameById(nextGame.id);
+        setGameComponent(() => component);
+
+        startCurrentRound(nextGame, nextIndex);
+      }, 8000);
+    } else {
+      // All 3 rounds completed → show end screen, generate summary
+      setGameState("end");
+      track("game_completed");
+      completeGameSession();
+      // Mark FTUE complete after finishing a 3-round session
+      try {
+        if (typeof window !== "undefined") {
+          window.localStorage.setItem("ftueCompleted", "true");
+        }
+      } catch (_) {}
+      setIsGeneratingSummary(true);
+      setSummaryError("");
+      summaryRequest.current?.abort();
+      const request = new AbortController();
+      summaryRequest.current = request;
+      const generate = async () => {
+        const unavailable = () => {
+          track("recap_failed");
+          setSummaryError("The recap is unavailable. Your score is ready to share.");
+        };
+        const timeout = setTimeout(() => {
+          if (request.signal.aborted) return;
+          request.abort();
+          unavailable();
+          setIsGeneratingSummary(false);
+        }, 18000);
+        try {
+          const res = await fetch("/api/summary/", {
+            signal: request.signal,
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              results: [
+                ...roundResults,
+                {
+                  id: endedGame?.id,
+                  name: endedGame?.name,
+                  score,
+                  success,
+                  message,
+                  timeElapsed,
+                  conversation,
+                },
+              ],
+              totalScore: totalScore + score,
+              rounds: Math.min(TOTAL_ROUNDS, roundGames.length),
+            }),
+          });
+          const data = await res.json();
+          if (request.signal.aborted) return;
+          if (!res.ok || typeof data?.summary !== "string" || !data.summary.trim()) throw Error();
+          setSummaryText(data.summary);
+          track("recap_ready");
+        } catch {
+          if (request.signal.aborted) return;
+          unavailable();
+        } finally {
+          clearTimeout(timeout);
+          if (!request.signal.aborted) setIsGeneratingSummary(false);
+        }
+      };
+      generate();
+      // Only the IDs are needed to prefer unplayed games on replay.
+      setRoundResults(previous => previous.map(({ id, score, success, name }) =>
+        ({ id, score, success, name })));
+    }
   };
 
-  const handlePlayMore = () => {
-    // Start a fresh 3-round loop immediately
-    if (implementedGames.length === 0) return;
+  const handlePlayMore = async () => {
+    if (implementedGames.length === 0 || sessionStatus === "CONNECTING") return;
+    // Results close the previous mic and session. Reconnect only on replay.
+    if (!isWebRTCReady && !(await prepareSession())) return;
+    resumeOutputAudio();
+    summaryRequest.current?.abort();
+    setIsGeneratingSummary(false);
+    track("game_replayed");
+    track("game_started");
     // Prefer games the player hasn't played yet
     const playedIds = new Set(roundResults.map((r) => r.id));
     const unplayed = implementedGames.filter((g) => !playedIds.has(g.id));
@@ -586,7 +626,7 @@ export default function Games() {
     setSelectedGame(firstGame);
     const component = getGameById(firstGame.id);
     setGameComponent(() => component);
-    startCurrentRound();
+    startCurrentRound(firstGame, 0);
   };
 
   function isMobileBrowser() {
@@ -600,43 +640,11 @@ export default function Games() {
     return uaIsMobile || hasTouch;
   }
 
-  const handleShareToX = async () => {
-    const url = "https://gameorchard.beer";
-    const text =
-      summaryText && summaryText.trim().length > 0
-        ? summaryText
-        : `I played Game Orchard! Total Score: ${totalScore}`;
-    const maxText = text.slice(0, 240);
-
-    try {
-      if (
-        typeof navigator !== "undefined" &&
-        isMobileBrowser() &&
-        (navigator as any).share
-      ) {
-        await (navigator as any).share({
-          title: "Game Orchard",
-          text: maxText,
-          url,
-        });
-        return;
-      }
-    } catch (_) {
-      // Ignore and fallback
-    }
-
-    const baseUrl = "https://twitter.com/intent/tweet";
-    const shareUrl = `${baseUrl}?text=${encodeURIComponent(
-      maxText
-    )}&url=${encodeURIComponent(url)}`;
-    window.open(shareUrl, "_blank", "noopener,noreferrer");
-  };
-
   const renderLandingPage = () => {
     const getConnectionStatus = () => {
       if (sessionStatus === "DISCONNECTED")
-        return "Refresh to grant mic permission to play!!!";
-      if (sessionStatus === "CONNECTING") return "Establishing connection...";
+        return setupMessage || "Use your microphone to talk to the AI game host.";
+      if (sessionStatus === "CONNECTING") return setupMessage;
       if (sessionStatus === "CONNECTED" && !isWebRTCReady)
         return "Preparing game engine...";
       return "Ready to play!";
@@ -644,14 +652,12 @@ export default function Games() {
 
     const isReady = sessionStatus === "CONNECTED" && isWebRTCReady;
     const handleStart = () => {
+      if (!isReady) {
+        void prepareSession();
+        return;
+      }
       setHasUserInteracted(true);
       setIsStarted(true);
-      // Mark FTUE as completed on first explicit start
-      try {
-        if (typeof window !== "undefined") {
-          window.localStorage.setItem("ftueCompleted", "true");
-        }
-      } catch (_) {}
       // Ensure SDK output audio element resumes on user gesture (required in IG/Safari)
       try {
         resumeOutputAudio();
@@ -692,12 +698,13 @@ export default function Games() {
 
         {/* Content overlay */}
         <div
-          className={`relative z-20 max-w-[95%] flex flex-col items-center justify-center transition-opacity duration-1000 ${
+          className={`relative z-20 max-w-[95%] flex flex-col items-center py-4 sm:pt-6 px-2 mb-14 sm:mb-20 overflow-y-auto min-h-0 transition-opacity duration-1000 ${
             showContent ? "opacity-100" : "opacity-0"
           }`}
         >
           <h1
-            className={`text-6xl sm:text-7xl md:text-8xl font-bold mb-12 text-center text-shadow-lg ${
+            aria-label="Game Orchard!"
+            className={`whitespace-nowrap text-[length:min(3rem,10vw)] sm:text-[length:min(4.5rem,10vw)] md:text-[length:min(6rem,10vw)] leading-none font-bold mb-5 sm:mb-8 text-center text-shadow-lg ${
               isFlashing ? "animate-pulse" : ""
             }`}
             style={{
@@ -798,31 +805,40 @@ export default function Games() {
           `}</style>
 
           {/* Connection Status */}
-          <div className="mb-8 text-center">
-            <div className="flex items-center justify-center mb-4 -mt-4">
+          <div className="text-center max-w-sm">
+            <div className="flex items-center justify-center mb-3">
               {!isReady && sessionStatus !== "DISCONNECTED" && (
                 <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-white mr-3"></div>
               )}
-              <span className="text-lg sm:text-xl">
+              <span role="status" className="text-lg sm:text-xl">
                 {getConnectionStatus() !== "Ready to play!"
                   ? getConnectionStatus()
                   : "Talk Your Way Out of Anything"}
               </span>
             </div>
-            {!isStarted && (
+            {!isStarted && <>
+              <p id="how-to-play" className="text-base font-semibold mb-4">
+                Three quick rounds. Hold to talk, release to send.
+              </p>
+              <p id="voice-notice" className="mb-4 text-sm leading-5 text-white">
+                OpenAI processes your voice for the game and uses conversation excerpts for your recap.
+              </p>
               <button
+                type="button"
+                aria-describedby="how-to-play voice-notice"
                 onClick={handleStart}
-                disabled={!isReady}
-                className={`group relative inline-flex items-center justify-center px-10 py-4 rounded-full font-extrabold text-2xl tracking-wide transition-all ${
-                  isReady
+                disabled={!isReady && sessionStatus !== "DISCONNECTED"}
+                className={`group relative inline-flex items-center justify-center px-6 sm:px-10 py-4 rounded-full font-extrabold text-xl sm:text-2xl tracking-wide transition-all ${
+                  isReady || sessionStatus === "DISCONNECTED"
                     ? "bg-gradient-to-r from-emerald-400 via-green-500 to-teal-500 text-black shadow-lg shadow-emerald-500/30 hover:shadow-xl hover:scale-105 focus:outline-none focus:ring-4 focus:ring-emerald-300 active:scale-95 animate-bounce"
                     : "bg-gray-700 text-gray-400 cursor-not-allowed opacity-70"
                 }`}
-                aria-label="Start game"
               >
-                Start
+                {isReady ? "Start" : sessionStatus !== "DISCONNECTED"
+                  ? "Connecting…" : setupMessage ? "Try again" : "Enable microphone"}
               </button>
-            )}
+              {sessionStatus === "DISCONNECTED" && <div><FruitLink /></div>}
+            </>}
           </div>
         </div>
       </div>
@@ -830,6 +846,21 @@ export default function Games() {
   };
 
   const renderGamePlay = () => {
+    if (!isWebRTCReady) {
+      return (
+        <div className="relative z-10 flex h-full flex-col items-center justify-center gap-4 p-5 text-center text-white">
+          <p role="status">{setupMessage || "Voice connection ended. Reconnect to restart this round."}</p>
+          <button
+            type="button"
+            disabled={sessionStatus === "CONNECTING"}
+            onClick={() => void prepareSession()}
+            className="rounded-full bg-emerald-400 px-8 py-3 font-bold text-black"
+          >
+            {sessionStatus === "CONNECTING" ? "Connecting…" : "Reconnect microphone"}
+          </button>
+        </div>
+      );
+    }
     return (
       <>
         {selectedGame && GameComponent && (
@@ -917,14 +948,14 @@ export default function Games() {
         {/* Dark overlay */}
         <div className="absolute top-0 left-0 w-full h-full bg-black bg-opacity-70 z-10" />
 
-        <div className="relative z-20 max-w-3xl mx-auto p-4 text-center">
-          <h2 className="text-5xl sm:text-7xl font-extrabold mb-6">
+        <div className="relative z-20 w-full max-w-3xl mx-auto p-4 mb-14 sm:mb-20 text-center overflow-y-auto min-h-0">
+          <h2 className="text-4xl sm:text-7xl font-extrabold mb-3 sm:mb-6">
             Game Over
           </h2>
           <div className="text-2xl sm:text-3xl mb-4">
             Total Score: {totalScore}
           </div>
-          <div className="bg-white/10 rounded-xl p-4 text-base sm:text-lg text-left">
+          <div className="bg-white/10 rounded-xl p-4 text-base sm:text-lg text-left [overflow-wrap:anywhere]" role="status">
             {isGeneratingSummary && (
               <div>Summarizing your legendary performance...</div>
             )}
@@ -937,21 +968,16 @@ export default function Games() {
               </div>
             )}
           </div>
-          <div className="mt-8 flex items-center justify-center gap-4 flex-wrap">
+          {setupMessage && <p className="mt-4" role="status">{setupMessage}</p>}
+          <div className="mt-4 flex items-center justify-center gap-3 flex-wrap">
             <button
+              disabled={sessionStatus === "CONNECTING"}
               onClick={handlePlayMore}
               className="bg-gradient-to-r from-emerald-400 via-green-500 to-teal-500 text-black px-8 py-3 rounded-full font-extrabold text-xl shadow-lg shadow-emerald-500/30 hover:shadow-xl hover:scale-105 focus:outline-none focus:ring-4 focus:ring-emerald-300 active:scale-95"
             >
-              Play More
+              {sessionStatus === "CONNECTING" ? "Connecting…" : "Play More"}
             </button>
-            <button
-              onClick={handleShareToX}
-              className="bg-[#000000] text-white px-6 py-3 rounded-full text-lg hover:bg-gray-800"
-              aria-label="Share"
-              title="Share"
-            >
-              Share
-            </button>
+            <ScoreShare score={totalScore} />
           </div>
         </div>
       </div>
@@ -961,22 +987,23 @@ export default function Games() {
   return (
     <div className="h-dvh">
       {/* Background Music */}
-      <audio ref={audioRef} loop preload="auto" className="hidden">
+      <audio ref={audioRef} loop preload="none" className="hidden">
         <source src="/bg-music-full.mp3" type="audio/mpeg" />
       </audio>
 
       {/* PTT Animation */}
       <PTTAnimation isActive={isPTTUserSpeaking} />
 
-      <FlyingFruitsBackground
-        className="absolute inset-0 z-0"
-        speed={isPTTUserSpeaking ? 7.5 : 2.5}
-        count={80}
-        depth={50}
-        modelPath={currentFruit.model}
-        backgroundColor={currentFruit.color}
-        isVisible={gameState === "playing"}
-      />
+      {gameState === "playing" && (
+        <FlyingFruitsBackground
+          className="absolute inset-0 z-0"
+          speed={isPTTUserSpeaking ? 7.5 : 2.5}
+          count={80}
+          depth={50}
+          modelPath={currentFruit.model}
+          backgroundColor={currentFruit.color}
+        />
+      )}
 
       {gameState === "landing" && renderLandingPage()}
       {gameState === "playing" && renderGamePlay()}
